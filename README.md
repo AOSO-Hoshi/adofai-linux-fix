@@ -75,6 +75,22 @@ cd adofai-linux-fix
 
 ---
 
+### 常见问题
+
+#### UMM 标签页、按钮或模组开关点击无反应
+
+如果 Unity Mod Manager 能正常打开，但标签页（Mods、Logs、Settings）或模组开关对鼠标点击没有反应，请检查游戏分辨率：
+
+1. 打开 ADOFAI 的显示设置；
+2. 将分辨率设为与显示器当前分辨率一致；
+3. 重新打开 UMM，再次测试标签页和模组开关。
+
+**可能原因**：全屏分辨率与显示器分辨率不一致时，鼠标坐标可能与画面错位，导致部分点击落空。
+
+目前仅在一台设备上观察到：通过 Steam 运行 Linux 原生版，在 1280x960 显示器上使用 1024x600 全屏。不一定适用于所有环境。
+
+---
+
 <a name="english-documentation"></a>
 ## English Documentation
 
@@ -114,6 +130,20 @@ Requires Mono C# compiler (`mcs`):
 ```bash
 ./scripts/build.sh
 ```
+
+### Troubleshooting
+
+#### UMM tabs, buttons or mod toggles don't respond to clicks
+
+If Unity Mod Manager opens but its tabs (Mods, Logs, Settings) or mod toggles ignore mouse clicks, check the game's resolution:
+
+1. Open ADOFAI's display settings.
+2. Set the resolution to match your display's current resolution.
+3. Open UMM and try the tabs and toggles again.
+
+**Likely cause:** when the fullscreen resolution differs from the display's, the mouse position may not line up with what is drawn, so some clicks miss.
+
+Seen on one system: the native Linux build run through Steam, set to 1024x600 fullscreen on a 1280x960 display. It may not apply to every setup.
 
 ---
 
