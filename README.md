@@ -16,12 +16,13 @@
 
 ### 修复原理
 
-在 Linux 原生环境运行 ADOFAI 时，玩家与模组开发者通常会遭遇以下四大痛点：
+在 Linux 原生环境运行 ADOFAI 时，玩家与模组开发者通常会遭遇以下五大痛点：
 
 | 问题现象 | 底层根因 | 本项目解决方案 |
 | :--- | :--- | :--- |
 | **启动/进关卡瞬间闪退崩溃** | Unity 引擎调用 `Shader.WarmupAllShaders()` 触发 Linux Mesa/RADV/NVIDIA 显卡驱动段错误。 | Harmony 动态拦截，跳过有缺陷的预热函数。 |
 | **UMM 界面中文字体全为方块（豆腐块）** | Unity IMGUI 在 Linux 下默认英文字体缺少中日韩（CJK）字形表。 | 自动识别系统安装的 CJK 字体并写入 UMM 配置。 |
+| **UMM 界面文字完全空白** | Steam Linux Runtime 容器内 Unity 只能看到 DejaVu 字体，而该字体的常规样式名为 “Book” 而非 “Regular”，导致加载失败。 | 模组直接从 `/run/host` 加载宿主系统字体，优先使用 CJK 字体，并保留已保存的字体设置。 |
 | **窗口大小/缩放滑动条无法拖拽** | Unity IMGUI 原生 `SliderHandler` 存在 `scrollTroughSide != 0` 缺陷：滑块追上光标瞬间即强制清空独占焦点（`hotControl = 0`），导致只能单次点击跳转，无法连续拖动。 | 自研独立 Control ID 双向事件分发体系，实现全行程平滑连续拖动，并提供 `[-]`/`[+]` 步进与常用分辨率/缩放预设。 |
 | **Together 模组提示禁止使用并锁死联机** | Together 联机模组在内存解密后，扫描 UMM 模组列表并校验内置白名单，第三方模组会被标记为违规。 | 运行时动态拦截解密后的 `Together.dll`，注入白名单并屏蔽 `CaptureDisallowedMods` 拦截函数。 |
 
@@ -74,6 +75,22 @@ cd adofai-linux-fix
 
 ---
 
+### 常见问题
+
+#### UMM 标签页、按钮或模组开关点击无反应
+
+如果 Unity Mod Manager 能正常打开，但标签页（Mods、Logs、Settings）或模组开关对鼠标点击没有反应，请检查游戏分辨率：
+
+1. 打开 ADOFAI 的显示设置；
+2. 将分辨率设为与显示器当前分辨率一致；
+3. 重新打开 UMM，再次测试标签页和模组开关。
+
+**可能原因**：全屏分辨率与显示器分辨率不一致时，鼠标坐标可能与画面错位，导致部分点击落空。
+
+目前仅在一台设备上观察到：通过 Steam 运行 Linux 原生版，在 1280x960 显示器上使用 1024x600 全屏。不一定适用于所有环境。
+
+---
+
 <a name="english-documentation"></a>
 ## English Documentation
 
@@ -85,7 +102,7 @@ This toolkit provides an all-in-one fix and injection suite:
 1. **Shader Warmup GPU Crash Bypass**: Skips `Shader.WarmupAllShaders()` to prevent crashes on Vulkan / Mesa / RADV / NVIDIA drivers.
 2. **Continuous Drag Sliders & DPI Scaling**: Completely rewrites the IMGUI slider control flow using canonical Control ID capture. Smoothly drag sliders with mouse lock, direct text input, fine-tuning buttons, and 1080p/2K/4K presets.
 3. **Together (TUF) Multiplayer Whitelist Bypass**: Dynamically intercepts the decrypted `Together.dll` in memory, adds `LinuxCrashFix` to `AllowedMods`, clears `CapturedMods`, and suppresses `CaptureDisallowedMods()`.
-4. **CJK Font Fix**: Auto-configures native Chinese/Japanese/Korean fallback fonts (DejaVu Sans / Noto Sans CJK / WenQuanYi) to prevent tofu blocks (`□□□`).
+4. **UMM Font Fix**: Prefers an installed Chinese/Japanese/Korean font (Noto Sans CJK / WenQuanYi and others) to prevent tofu blocks (`□□□`), and falls back to Liberation Sans. It also fixes blank UMM text in the Steam Linux Runtime container, where Unity only sees DejaVu fonts and cannot load them because they have no "Regular" style: the mod loads the host's fonts from `/run/host` instead.
 
 ### Installation
 
@@ -113,6 +130,20 @@ Requires Mono C# compiler (`mcs`):
 ```bash
 ./scripts/build.sh
 ```
+
+### Troubleshooting
+
+#### UMM tabs, buttons or mod toggles don't respond to clicks
+
+If Unity Mod Manager opens but its tabs (Mods, Logs, Settings) or mod toggles ignore mouse clicks, check the game's resolution:
+
+1. Open ADOFAI's display settings.
+2. Set the resolution to match your display's current resolution.
+3. Open UMM and try the tabs and toggles again.
+
+**Likely cause:** when the fullscreen resolution differs from the display's, the mouse position may not line up with what is drawn, so some clicks miss.
+
+Seen on one system: the native Linux build run through Steam, set to 1024x600 fullscreen on a 1280x960 display. It may not apply to every setup.
 
 ---
 

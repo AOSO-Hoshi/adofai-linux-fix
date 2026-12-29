@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -254,7 +255,7 @@ namespace LinuxCrashFix
     [HarmonyPatch(typeof(UnityModManager.UI), "ScaleGUI")]
     public static class ScaleGUIPatch
     {
-        public static void Postfix()
+        public static void Postfix(UnityModManager.UI __instance)
         {
             try
             {
@@ -272,6 +273,255 @@ namespace LinuxCrashFix
                         GUI.skin.horizontalSliderThumb.fixedWidth = w;
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogException(ex);
+            }
+
+            // Separate, so a font that fails to load cannot undo the slider fix.
+            try
+            {
+                if (GUI.skin != null)
+                {
+                    HostFonts.ApplyToSkin(UnityModManager.UI.Scale(__instance.globalFontSize));
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogException(ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fix 4: Blank UMM text inside the Steam Linux Runtime container
+    /// Unity only scans /usr/share/fonts. In the container that directory holds
+    /// nothing but DejaVu, whose normal style is "Book"; Unity asks for "Regular"
+    /// and draws nothing. The host's fonts are mounted at /run/host/fonts, so
+    /// load one of those by file path instead.
+    /// </summary>
+    public static class HostFonts
+    {
+        static readonly string[] Roots =
+        {
+            "/run/host/fonts", "/run/host/local-fonts", "/run/host/user-fonts",
+            "/run/host/usr/share/fonts", "/usr/share/fonts"
+        };
+
+        // UMM font name, then its possible file names. The first font found is the
+        // default, so CJK fonts come before the Latin-only ones. Keep the names and
+        // order in step with check_system_cjk_fonts() in adofai_fix.py.
+        static readonly string[][] Known =
+        {
+            new[] { "Noto Sans CJK SC", "NotoSansCJK-Regular.ttc", "NotoSansCJKsc-Regular.otf" },
+            new[] { "WenQuanYi Micro Hei", "wqy-microhei.ttc" },
+            new[] { "WenQuanYi Zen Hei", "wqy-zenhei.ttc" },
+            new[] { "Microsoft YaHei", "msyh.ttc", "msyh.ttf" },
+            new[] { "SimHei", "simhei.ttf" },
+            new[] { "Source Han Sans CN", "SourceHanSansCN-Regular.otf" },
+            new[] { "Liberation Sans", "LiberationSans-Regular.ttf" },
+            new[] { "Noto Sans", "NotoSans-Regular.ttf" },
+        };
+
+        /// <summary>UIFont in Params.xml. UnityModManager.Params is not public.</summary>
+        public static string SavedFont
+        {
+            get { return SavedFontField.GetValue<string>(); }
+            set { SavedFontField.SetValue(value); }
+        }
+
+        static Traverse SavedFontField
+        {
+            get { return Traverse.Create(Traverse.Create(typeof(UnityModManager)).Property("Params").GetValue()).Field("UIFont"); }
+        }
+
+        static List<KeyValuePair<string, string>> available;
+        static readonly Dictionary<string, Font> loaded = new Dictionary<string, Font>();
+        static readonly HashSet<string> failed = new HashSet<string>();
+        static string inUse;
+
+        /// <summary>Font the UMM window is drawn with, which can differ from the saved one.</summary>
+        public static string InUse
+        {
+            get { return inUse ?? SavedFont; }
+        }
+
+        /// <summary>True if the last attempt to load this font failed.</summary>
+        public static bool HasFailed(string name)
+        {
+            return name != null && failed.Contains(name);
+        }
+
+        public static List<KeyValuePair<string, string>> Available
+        {
+            get { return available ?? (available = Find(Roots)); }
+        }
+
+        public static List<KeyValuePair<string, string>> Find(string[] roots)
+        {
+            // File name to path; earlier roots win. Windows fonts vary in case.
+            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in roots)
+            {
+                try
+                {
+                    if (!Directory.Exists(root)) continue;
+                    foreach (var path in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+                    {
+                        string file = Path.GetFileName(path);
+                        if (!files.ContainsKey(file)) files[file] = path;
+                    }
+                }
+                catch (Exception) { } // unreadable directory: try the next root
+            }
+
+            var result = new List<KeyValuePair<string, string>>();
+            foreach (var font in Known)
+            {
+                string file = font.Skip(1).FirstOrDefault(files.ContainsKey);
+                if (file != null) result.Add(new KeyValuePair<string, string>(font[0], files[file]));
+            }
+            return result;
+        }
+
+        /// <summary>DejaVu's normal style is "Book", so Unity cannot load it as "Regular".</summary>
+        static bool IsUnloadable(string name)
+        {
+            return name.StartsWith("DejaVu");
+        }
+
+        /// <summary>Names for the font picker: host fonts, then the usable ones Unity listed.</summary>
+        public static string[] PickerNames(List<KeyValuePair<string, string>> fonts, string[] listed)
+        {
+            if (fonts.Count == 0) return listed;
+            return fonts.Select(f => f.Key).Union(listed.Where(n => !IsUnloadable(n))).ToArray();
+        }
+
+        /// <summary>Name to use for a saved font, or null to leave UMM's choice alone.</summary>
+        public static string Resolve(string saved, List<KeyValuePair<string, string>> fonts)
+        {
+            if (fonts.Count == 0) return null;
+            if (fonts.Any(f => f.Key == saved)) return saved;
+            if (string.IsNullOrEmpty(saved) || IsUnloadable(saved)) return fonts[0].Key;
+            return null;
+        }
+
+        /// <summary>Why a file cannot be used as a font, or null if it looks like one.</summary>
+        public static string CheckFile(string path)
+        {
+            try
+            {
+                var head = new byte[4];
+                using (var file = File.OpenRead(path))
+                {
+                    if (file.Read(head, 0, 4) < 4) return "file is too short";
+                }
+                string tag = System.Text.Encoding.ASCII.GetString(head);
+                bool trueType = head[0] == 0 && head[1] == 1 && head[2] == 0 && head[3] == 0;
+                return trueType || tag == "OTTO" || tag == "ttcf" || tag == "true" ? null : "not a font file";
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        /// <summary>Load a host font, logging any failure. Fonts Unity listed itself are left to Unity.</summary>
+        public static bool TryLoad(string name)
+        {
+            string path = Available.Where(f => f.Key == name).Select(f => f.Value).FirstOrDefault();
+            if (path == null) return true;
+
+            Font font;
+            if (loaded.TryGetValue(name, out font) && font != null) return true;
+
+            string error = CheckFile(path);
+            if (error == null)
+            {
+                try
+                {
+                    font = new Font(path);
+                    if (font == null) error = "Unity returned no font";
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                }
+            }
+            if (error != null)
+            {
+                failed.Add(name);
+                Main.ModEntry.Logger.Error("Failed to load UMM font: " + name + " (" + path + "): " + error);
+                return false;
+            }
+
+            UnityEngine.Object.DontDestroyOnLoad(font);
+            loaded[name] = font;
+            failed.Remove(name);
+            return true;
+        }
+
+        public static void ApplyToSkin(int size)
+        {
+            var skin = GUI.skin;
+            string wanted = Resolve(SavedFont, Available);
+            string name = wanted;
+            if (wanted != null && !TryLoad(wanted))
+            {
+                name = Available.Select(f => f.Key).FirstOrDefault(n => n != wanted && TryLoad(n));
+                if (name != null) Main.ModEntry.Logger.Log("Using " + name + " because " + wanted + " failed to load.");
+            }
+            if (name != null)
+            {
+                skin.font = loaded[name];
+                if (inUse != name)
+                {
+                    Main.ModEntry.Logger.Log("UMM font: " + name + " (" + Available.First(f => f.Key == name).Value + ")");
+                }
+            }
+            inUse = name;
+
+            // A font loaded by path has its own default size, so set UMM's explicitly.
+            // Do it for other fonts too, or they would keep the size of an earlier scale.
+            foreach (var style in new[] { skin.label, skin.button, skin.toggle, skin.textField, skin.textArea, skin.box, UnityModManager.UI.bold })
+            {
+                if (style != null) style.fontSize = size;
+            }
+        }
+    }
+
+    /// <summary>
+    /// UMM replaces a saved font that Unity did not list with the first listed one
+    /// (DejaVu) and saves that to Params.xml. List the host fonts and keep the choice.
+    /// </summary>
+    [HarmonyPatch(typeof(UnityModManager.UI), "Awake")]
+    public static class KeepSavedFontPatch
+    {
+        public static void Prefix(out string __state)
+        {
+            __state = HostFonts.SavedFont;
+        }
+
+        public static void Postfix(UnityModManager.UI __instance, string __state)
+        {
+            try
+            {
+                var fonts = HostFonts.Available;
+                if (fonts.Count == 0) return;
+                // Fall back to what UMM just picked, which is DejaVu in the container.
+                string name = HostFonts.Resolve(__state, fonts) ?? HostFonts.Resolve(HostFonts.SavedFont, fonts);
+
+                var ui = Traverse.Create(__instance);
+                var listed = ui.Field("mOSfonts").GetValue<string[]>() ?? new string[0];
+                var names = HostFonts.PickerNames(fonts, listed);
+                if (name != null)
+                {
+                    if (name != __state) Main.ModEntry.Logger.Log("Saved UMM font '" + __state + "' cannot be used. Switching to " + name + ".");
+                    HostFonts.SavedFont = name;
+                }
+                ui.Field("mOSfonts").SetValue(names);
+                ui.Field("mSelectedFont").SetValue(Math.Max(0, Array.IndexOf(names, HostFonts.SavedFont)));
             }
             catch (Exception ex)
             {
@@ -316,6 +566,16 @@ namespace LinuxCrashFix
                 return null;
             }
             return __exception;
+        }
+
+        /// <summary>Text under the font picker: what is applied and what still needs Apply.</summary>
+        public static string ApplyStatus(string chosen, string saved, string inUse, bool failed, bool scalePending)
+        {
+            const string apply = " Click \"Apply UI Scale & Font\".</color>";
+            if (failed) return "<color=#CD5C5C>" + chosen + " could not be loaded. Still using " + inUse + ". See the Logs tab.</color>";
+            if (chosen != saved) return "<color=#FFCC00>Not applied yet: " + chosen + "." + apply;
+            if (scalePending) return "<color=#FFCC00>Not applied yet: new scale." + apply;
+            return "Font and scale are applied.";
         }
 
         private static void DrawSettingsTab(UnityModManager.UI ui, ref UnityAction buttons)
@@ -481,7 +741,8 @@ namespace LinuxCrashFix
 
             if (mOSfonts != null && mOSfonts.Length > 0)
             {
-                GUILayout.Label("Font", GUILayout.ExpandWidth(false));
+                GUILayout.Label("Font in use: " + HostFonts.InUse);
+                GUILayout.Label("Selected font:", GUILayout.ExpandWidth(false));
                 UnityModManager.UI.PopupToggleGroup(ref selectedFont, mOSfonts, null, GUI.skin.button, GUILayout.Width(UnityModManager.UI.Scale(250)));
                 mSelectedFontTrav.SetValue(selectedFont);
             }
@@ -519,15 +780,30 @@ namespace LinuxCrashFix
 
             mExpectedUIScaleTrav.SetValue(expectedUIScale);
 
+            string savedFont = HostFonts.SavedFont;
+            string chosenFont = (mOSfonts != null && selectedFont >= 0 && selectedFont < mOSfonts.Length) ? mOSfonts[selectedFont] : savedFont;
+
+            // Always one label: adding or removing controls between events breaks IMGUI layout.
+            GUILayout.Label(ApplyStatus(chosenFont, savedFont, HostFonts.InUse, HostFonts.HasFailed(chosenFont), uiScale != expectedUIScale));
+
             if (GUILayout.Button("Apply UI Scale & Font", UnityModManager.UI.button, GUILayout.ExpandWidth(false)))
             {
-                string chosenFont = (mOSfonts != null && selectedFont >= 0 && selectedFont < mOSfonts.Length) ? mOSfonts[selectedFont] : paramsTrav.Field("UIFont").GetValue<string>();
-                if (uiScale != expectedUIScale || chosenFont != paramsTrav.Field("UIFont").GetValue<string>())
+                bool fontReady = HostFonts.TryLoad(chosenFont);
+                string newFont = fontReady ? chosenFont : savedFont;
+                if (uiScale != expectedUIScale || newFont != savedFont)
                 {
                     mUIScaleChangedTrav.SetValue(true);
                     mUIScaleTrav.SetValue(expectedUIScale);
                     paramsTrav.Field("UIScale").SetValue(expectedUIScale);
-                    paramsTrav.Field("UIFont").SetValue(chosenFont);
+                    HostFonts.SavedFont = newFont;
+                }
+                if (fontReady)
+                {
+                    Main.ModEntry.Logger.Log($"Applied UMM font: {newFont}, scale {expectedUIScale:0.00}");
+                }
+                else
+                {
+                    Main.ModEntry.Logger.Error($"Apply did not change the UMM font to {chosenFont}. Keeping {newFont}, scale {expectedUIScale:0.00}");
                 }
             }
             GUILayout.EndVertical();
