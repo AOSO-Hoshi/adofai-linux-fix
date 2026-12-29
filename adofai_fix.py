@@ -66,26 +66,33 @@ def get_managed_dir(game_dir: Path) -> Optional[Path]:
     return None
 
 def check_system_cjk_fonts() -> List[str]:
-    """Detect installed CJK fonts on the host system."""
+    """Detect installed UI fonts that Unity can load.
+
+    Unity looks up the exact style name "Regular", so fonts whose normal style
+    has another name (DejaVu Sans calls it "Book") render as blank text.
+    CJK fonts come first; the Latin-only ones at the end are a fallback.
+    Keep the names and order in step with HostFonts.Known in LinuxCrashFix.cs.
+    """
     preferred = [
-        "DejaVu Sans",
         "Noto Sans CJK SC",
         "WenQuanYi Micro Hei",
         "WenQuanYi Zen Hei",
         "Microsoft YaHei",
         "SimHei",
-        "Source Han Sans CN"
+        "Source Han Sans CN",
+        "Liberation Sans",
+        "Noto Sans"
     ]
     detected = []
     try:
-        out = subprocess.check_output(["fc-list", ":", "family"], stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore")
+        out = subprocess.check_output(["fc-list", ":style=Regular", "family"], stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore")
         families = set(f.strip() for line in out.splitlines() for f in line.split(","))
         for p in preferred:
             if p in families:
                 detected.append(p)
     except Exception:
-        detected = ["DejaVu Sans"]
-    return detected if detected else ["DejaVu Sans"]
+        detected = ["Liberation Sans"]
+    return detected if detected else ["Liberation Sans"]
 
 ADOFAI_APPID = "977950"
 DOORSTOP_RUNTIME = ("launch.sh", "run.sh", "libdoorstop.so", "LICENSE", ".doorstop_version")
@@ -291,7 +298,7 @@ class AdoFaiToolkit:
 
         if not font_name:
             fonts = check_system_cjk_fonts()
-            font_name = fonts[0] if fonts else "DejaVu Sans"
+            font_name = fonts[0] if fonts else "Liberation Sans"
 
         try:
             tree = ET.parse(self.params_xml)

@@ -66,6 +66,7 @@ mcs -target:library \
     -r:"$MANAGED/UnityEngine.UI.dll" \
     -r:"$MANAGED/UnityEngine.IMGUIModule.dll" \
     -r:"$MANAGED/UnityEngine.InputLegacyModule.dll" \
+    -r:"$MANAGED/UnityEngine.TextRenderingModule.dll" \
     -r:"$MANAGED/UnityEngine.dll" \
     -out:"$OUTPUT_DLL" \
     "$SRC_FILE"
